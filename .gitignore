@@ -4,3 +4,6 @@ dist/
 *.user
 .vs/
 selftest.txt
+/target/
+/rs/
+logs/
