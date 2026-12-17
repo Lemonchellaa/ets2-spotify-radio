@@ -31,7 +31,7 @@ internal static class Theme
     // Глифы Segoe Fluent Icons / Segoe MDL2 Assets
     public const string IcoPrev = "\uE892", IcoNext = "\uE893", IcoPlay = "\uE768", IcoPause = "\uE769";
     public const string IcoHeart = "\uEB51", IcoSync = "\uE895", IcoRadio = "\uE7F6", IcoMusic = "\uEC4F";
-    public const string IcoTruck = "\uE806", IcoBroadcast = "\uE789", IcoList = "\uE8FD", IcoLive = "\uE93E";
+    public const string IcoTruck = "\uE806", IcoBroadcast = "\uE789", IcoList = "\uE8FD", IcoLive = "\uE93E", IcoSpeakers = "\uE7F5";
 
     private static string PickIconFont()
     {

@@ -29,6 +29,8 @@ public sealed class AppConfig
     public bool Shuffle { get; set; } = true;
     public bool Hotkeys { get; set; } = true;
     public string SpotifastPath { get; set; } = "";
+    /// <summary>Путь к «Cabin Radio.exe» (находится автоматически).</summary>
+    public string CabinRadioPath { get; set; } = "";
     /// <summary>Имена процессов-плееров, чей звук идёт в эфир (по порядку приоритета).</summary>
     public List<string> PlayerProcesses { get; set; } = ["spotifast", "Spotify"];
     /// <summary>Часть имени Connect-устройства, на котором играть.</summary>

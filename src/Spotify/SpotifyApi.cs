@@ -194,7 +194,11 @@ public sealed class SpotifyApi
                 try { msg = (string?)JsonNode.Parse(text)?["error"]?["message"] ?? text; } catch { }
                 throw new SpotifyException($"Spotify {(int)resp.StatusCode}: {msg}", resp.StatusCode);
             }
-            return string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            // Команды плеера (next/previous/play…) иногда отвечают не JSON, а строкой-идентификатором.
+            // Это успешный ответ — не считаем его ошибкой.
+            try { return JsonNode.Parse(text); }
+            catch (JsonException) { return null; }
         }
         throw new SpotifyException("Spotify не отвечает (слишком много запросов).");
     }

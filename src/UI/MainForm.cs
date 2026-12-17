@@ -15,6 +15,9 @@ internal sealed class MainForm : Form
     private readonly Chip _chipGame = new() { Glyph = Theme.IcoTruck };
     private readonly Chip _chipSpotify = new() { Glyph = Theme.IcoMusic };
     private readonly Chip _chipAir = new() { Glyph = Theme.IcoBroadcast };
+    private readonly Chip _chipCabin = new() { Glyph = Theme.IcoSpeakers };
+    private readonly Label _cabinLabel = new() { Font = Theme.Small, ForeColor = Theme.Muted, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+    private readonly FlatButton _bCabin = new() { Glyph = Theme.IcoSpeakers, Text = "Открыть Cabin Radio" };
 
     private readonly PictureBox _art = new() { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(22, 60, 36) };
     private readonly Label _title = new() { Font = Theme.Track, ForeColor = Theme.Text, AutoEllipsis = true };
@@ -63,13 +66,13 @@ internal sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(836, 676);
+        ClientSize = new Size(836, 712);
 
         BuildHeader();
         BuildNowPlaying();
         BuildStations();
         BuildSettings();
-        _status.SetBounds(18, 648, 800, 20);
+        _status.SetBounds(18, 684, 800, 20);
         Controls.Add(_status);
 
         _tray = new NotifyIcon { Icon = _iconIdle, Text = "ETS2 Spotify Radio", Visible = true };
@@ -126,7 +129,8 @@ internal sealed class MainForm : Form
         _chipGame.Location = new Point(18, 56);
         _chipSpotify.Location = new Point(200, 56);
         _chipAir.Location = new Point(400, 56);
-        Controls.AddRange([_chipGame, _chipSpotify, _chipAir]);
+        _chipCabin.Location = new Point(600, 56);
+        Controls.AddRange([_chipGame, _chipSpotify, _chipAir, _chipCabin]);
     }
 
     private void BuildNowPlaying()
@@ -174,7 +178,7 @@ internal sealed class MainForm : Form
     private void BuildSettings()
     {
         var card = new CardPanel();
-        card.SetBounds(18, 462, 800, 180);
+        card.SetBounds(18, 462, 800, 214);
 
         int y = 14;
         var col1 = new[] { _tAutostart, _tOnlyGame, _tRadioOff };
@@ -197,7 +201,12 @@ internal sealed class MainForm : Form
         _bitrate.Items.AddRange(["128", "192", "256", "320"]);
         _bitrate.SetBounds(80, 148, 70, 24);
         var kbps = new Label { Text = "кбит/с", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(156, 152) };
-        card.Controls.AddRange([line, _accountLabel, _clientId, _bLogin, _help, br, _bitrate, kbps]);
+        var line2 = new Label { BackColor = Theme.Border };
+        line2.SetBounds(16, 176, 768, 1);
+        _cabinLabel.SetBounds(16, 180, 560, 30);
+        _bCabin.SetBounds(600, 180, 184, 30);
+        _bCabin.Click += (_, _) => _svc.OpenCabinRadio();
+        card.Controls.AddRange([line, _accountLabel, _clientId, _bLogin, _help, br, _bitrate, kbps, line2, _cabinLabel, _bCabin]);
         Controls.Add(card);
 
         _bLogin.Click += async (_, _) => await LoginOrLogoutAsync();
@@ -349,10 +358,11 @@ internal sealed class MainForm : Form
         if (!_svc.ServerOk)
             _chipAir.Set($"Эфир: порт {_svc.Config.Port} занят", Theme.RedDim, Theme.Red);
         else if (_svc.Listeners > 0)
-            _chipAir.Set($"В эфире · 127.0.0.1:{_svc.Config.Port} · слушателей: {_svc.Listeners}", Theme.GreenDim, Theme.Green);
+            _chipAir.Set($"В эфире · слушателей: {_svc.Listeners}", Theme.GreenDim, Theme.Green);
         else
-            _chipAir.Set($"Эфир ждёт · 127.0.0.1:{_svc.Config.Port}", Theme.CardHover, Theme.Muted);
+            _chipAir.Set($"Эфир ждёт · :{_svc.Config.Port}", Theme.CardHover, Theme.Muted);
         _chipAir.Left = _chipSpotify.Right + 8;
+        RefreshCabin(game);
 
         var icon = _svc.Listeners > 0 ? _iconAir : _iconIdle;
         if (_tray.Icon != icon) _tray.Icon = icon;
@@ -391,6 +401,43 @@ internal sealed class MainForm : Form
         _bLogin.Invalidate();
         _help.Visible = !signed;
         _status.Text = _svc.Status;
+    }
+
+    private void RefreshCabin(bool game)
+    {
+        var c = _svc.Cabin;
+        if (c == null || !c.PluginInstalled)
+        {
+            _chipCabin.Set("Cabin Radio не найден", Theme.CardHover, Theme.Muted);
+            _cabinLabel.Text = "Cabin Radio не установлен: станция звучит как обычное радио игры, без 3D-акустики кабины.";
+            _cabinLabel.ForeColor = Theme.Muted;
+        }
+        else if (c.DspActive)
+        {
+            var cam = c.Camera == "exterior" ? "внешняя камера" : "салон";
+            _chipCabin.Set($"Cabin Radio 3D · {cam}", Theme.GreenDim, Theme.Green);
+            _cabinLabel.Text = "Cabin Radio обрабатывает станцию: динамики кабины, поворот головы, внешняя камера, окна.";
+            _cabinLabel.ForeColor = Theme.Text;
+        }
+        else if (game)
+        {
+            _chipCabin.Set("Cabin Radio: DSP не подключён", Theme.AmberDim, Theme.Amber);
+            _cabinLabel.Text = "Плагин Cabin Radio есть, но в игре не активен. Открой Cabin Radio и нажми «Запуск / Подключить DSP».";
+            _cabinLabel.ForeColor = Theme.Amber;
+        }
+        else
+        {
+            _chipCabin.Set("Cabin Radio готов", Theme.CardHover, Theme.Muted);
+            _cabinLabel.Text = "Плагин Cabin Radio установлен: 3D-звук кабины включится вместе с игрой.";
+            _cabinLabel.ForeColor = Theme.Muted;
+        }
+        if (c is { MusicIntegrationOn: true })
+        {
+            _cabinLabel.Text = "В Cabin Radio включена своя интеграция с музыкой: она приглушает радио игры и станцию Spotify. Выключи её в Cabin Radio.";
+            _cabinLabel.ForeColor = Theme.Amber;
+        }
+        _bCabin.Visible = c?.LauncherPath != null;
+        _chipCabin.Left = _chipAir.Right + 8;
     }
 
     private void TickProgress()

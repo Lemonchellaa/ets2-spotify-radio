@@ -25,6 +25,8 @@ public sealed class RadioService : IDisposable
     private readonly object _airLock = new();
     private readonly System.Threading.Timer _audioTimer;
     private readonly System.Threading.Timer _pollTimer;
+    private readonly System.Threading.Timer _cabinTimer;
+    private bool _cabinWarned;
     private Mp3Broadcaster? _broadcaster;
     private ProcessLoopbackCapture? _capture;
     private HashSet<int> _playerPids = [];
@@ -34,6 +36,7 @@ public sealed class RadioService : IDisposable
     private bool _serverOk;
 
     public NowPlaying? Now { get; private set; }
+    public CabinRadioState? Cabin { get; private set; }
     public string? ActiveStationKey { get; private set; }
     public string Status { get; private set; } = "";
     public bool GameRunning => _game.IsRunning;
@@ -61,6 +64,7 @@ public sealed class RadioService : IDisposable
         _audioTimer = new System.Threading.Timer(_ => AudioTick(), null, Timeout.Infinite, Timeout.Infinite);
         _pollTimer = new System.Threading.Timer(_ => _ = PollAsync(), null, Timeout.Infinite, Timeout.Infinite);
         _server.StatusProvider = BuildStatusAsync;
+        _cabinTimer = new System.Threading.Timer(_ => CabinTick(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
     /// <summary>Диагностика для http://127.0.0.1:PORT/status.</summary>
@@ -97,6 +101,7 @@ public sealed class RadioService : IDisposable
             lastDeviceId = _deviceId,
             devices,
             player,
+            cabinRadio = Cabin,
             status = Status,
             log = Diagnostics.Log.Tail(),
         };
@@ -128,6 +133,7 @@ public sealed class RadioService : IDisposable
         if (!GameWatcher.AnyGameRunning()) SyncGameStations(); // иначе — после выхода из игры (OnGameExited)
         _audioTimer.Change(1000, 1000);
         _pollTimer.Change(1500, 3000);
+        _cabinTimer.Change(300, 5000);
         if (GameWatcher.AnyGameRunning() && Config.LaunchSpotifastWithGame) LaunchPlayer();
     }
 
@@ -425,6 +431,42 @@ public sealed class RadioService : IDisposable
         catch { }
     }
 
+    // ───────────────────────── Cabin Radio ─────────────────────────
+
+    private void CabinTick()
+    {
+        try
+        {
+            var st = CabinRadio.Detect(Config.CabinRadioPath);
+            if (st.LauncherPath != null && st.LauncherPath != Config.CabinRadioPath)
+            {
+                Config.CabinRadioPath = st.LauncherPath;
+                Config.Save();
+            }
+            var old = Cabin;
+            Cabin = st;
+            if (old?.DspActive != st.DspActive || old?.Camera != st.Camera || old?.PluginInstalled != st.PluginInstalled)
+                Diagnostics.Log.Write($"cabin radio: plugin={st.PluginInstalled} dsp={st.DspActive} ({st.DspHow}) camera={st.Camera} musicIntegration={st.MusicIntegrationOn}");
+            if (st.MusicIntegrationOn && !_cabinWarned)
+            {
+                _cabinWarned = true;
+                Notify?.Invoke("В Cabin Radio включена своя интеграция с музыкой — она приглушает радио игры, а с ним и станцию Spotify. Выключи её в Cabin Radio.");
+            }
+            if (!st.MusicIntegrationOn) _cabinWarned = false;
+            if (old != st) Changed?.Invoke();
+        }
+        catch (Exception ex) { Diagnostics.Log.Write("cabin radio check failed: " + ex.Message); }
+    }
+
+    /// <summary>Открыть лаунчер Cabin Radio (настройки звука кабины, пресеты, CB-рация).</summary>
+    public void OpenCabinRadio()
+    {
+        var exe = Cabin?.LauncherPath ?? CabinRadio.FindLauncher(Config.CabinRadioPath);
+        if (exe == null) { SetStatus("Cabin Radio.exe не найден. Укажи путь в config.json (CabinRadioPath)."); return; }
+        try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe)! }); }
+        catch (Exception ex) { SetStatus("Не удалось открыть Cabin Radio: " + ex.Message); }
+    }
+
     // ───────────────────────── плеер ─────────────────────────
 
     private List<Process> FindPlayerProcesses()
@@ -558,6 +600,7 @@ public sealed class RadioService : IDisposable
     {
         _audioTimer.Dispose();
         _pollTimer.Dispose();
+        _cabinTimer.Dispose();
         _game.Dispose();
         StopAir();
         _server.Dispose();
