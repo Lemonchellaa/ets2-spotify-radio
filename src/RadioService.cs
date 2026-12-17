@@ -131,7 +131,7 @@ public sealed class RadioService : IDisposable
         foreach (var p in leftovers) p.Dispose();
 
         if (!GameWatcher.AnyGameRunning()) SyncGameStations(); // иначе — после выхода из игры (OnGameExited)
-        _audioTimer.Change(1000, 1000);
+        _audioTimer.Change(250, 250);
         _pollTimer.Change(1500, 3000);
         _cabinTimer.Change(300, 5000);
         if (GameWatcher.AnyGameRunning() && Config.LaunchSpotifastWithGame) LaunchPlayer();
@@ -401,7 +401,14 @@ public sealed class RadioService : IDisposable
         {
             EnsureCapture();
             if (_playerPids.Count == 0) return;
-            if (Config.OnlyInGame) SessionMuter.SetQuiet(_playerPids, true);
+            if (Config.OnlyInGame)
+            {
+                // Плеер может открыть новую аудиосессию (смена трека/формата) на полной громкости:
+                // тогда музыка звучит из колонок на 2–4 с раньше радио игры — «двоится». Ловим это быстро.
+                int lowered = SessionMuter.SetQuiet(_playerPids, true);
+                if (lowered > 0 && _capture is { TotalFrames: > 0 })
+                    Diagnostics.Log.Write($"player session was audible in speakers — lowered {lowered} session(s)");
+            }
             else SessionMuter.SetQuiet(_playerPids, false);
             float vol = SessionMuter.GetVolume(_playerPids);
             if (_capture != null) _capture.Gain = vol <= 0 ? 0 : Math.Min(1f / vol, 1f / SessionMuter.QuietLevel);

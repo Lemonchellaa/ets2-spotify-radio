@@ -24,11 +24,16 @@ public static class SessionMuter
             var vol = s.SimpleAudioVolume;
             if (quiet)
             {
-                if (vol.Volume > QuietLevel * 1.5f || !Saved.ContainsKey(key))
+                if (vol.Volume > QuietLevel * 1.5f)
                 {
-                    if (vol.Volume > QuietLevel * 1.5f) Saved[key] = vol.Volume;
+                    Saved[key] = vol.Volume;
                     vol.Volume = QuietLevel;
                     changed++;
+                }
+                else if (!Saved.ContainsKey(key))
+                {
+                    // Уже приглушена (например, прошлым запуском) — исходная громкость неизвестна, вернём 100%.
+                    Saved[key] = 1f;
                 }
                 if (vol.Mute) vol.Mute = false;
             }

@@ -18,6 +18,7 @@ public sealed class StreamServer : IDisposable
     private readonly LinkedList<byte[]> _backlog = new();
     private int _backlogBytes;
     private CancellationTokenSource? _cts;
+    private long _lastDisconnect = -100_000;
 
     public int Port => _port;
     public int ListenerCount => _clients.Count;
@@ -30,6 +31,9 @@ public sealed class StreamServer : IDisposable
 
     /// <summary>Отдаёт JSON для http://127.0.0.1:PORT/status (диагностика).</summary>
     public Func<Task<string>>? StatusProvider { get; set; }
+
+    /// <summary>Держать только одно подключение к станциям (новое вытесняет старое).</summary>
+    public bool SingleListener { get; set; } = true;
 
     public StreamServer(int port) => _port = port;
 
@@ -132,15 +136,32 @@ public sealed class StreamServer : IDisposable
         if (method == "HEAD") { tcp.Dispose(); return; }
 
         var listener = new Listener(tcp, stream);
-        lock (_backlogLock) foreach (var b in _backlog) listener.Enqueue(b);
+        // Хвост эфира (≈0,6 с) ускоряет старт для нового слушателя. Но если игра просто переподключилась
+        // (или открыла второй поток), этот кусок она уже проиграла — повтор звучит как «двоится».
+        bool reconnect = _clients.Count > 0 || Environment.TickCount64 - Interlocked.Read(ref _lastDisconnect) < 5000;
+        if (!reconnect)
+            lock (_backlogLock) foreach (var b in _backlog) listener.Enqueue(b);
+        Diagnostics.Log.Write(reconnect ? "stream: reconnect, backlog skipped" : "stream: new listener, backlog sent");
         _clients[listener] = 0;
         LastStation = key;
+        if (SingleListener)
+        {
+            // Игре нужен один поток. Если она открыла новый, не закрыв старый, два потока звучат
+            // одновременно со сдвигом — «двоится». Новое соединение вытесняет старые.
+            foreach (var old in _clients.Keys)
+                if (old != listener)
+                {
+                    Diagnostics.Log.Write("second stream from the game — closing the older one");
+                    old.Close();
+                }
+        }
         ListenerConnected?.Invoke(key);
         try { await listener.RunAsync(ct); }
         finally
         {
             _clients.TryRemove(listener, out _);
             listener.Close();
+            Interlocked.Exchange(ref _lastDisconnect, Environment.TickCount64);
             ListenerDisconnected?.Invoke(key);
         }
     }
