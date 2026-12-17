@@ -42,6 +42,13 @@ public sealed class ProcessLoopbackCapture : IDisposable
     public event Action<byte[], int>? DataAvailable;
     public event Action<Exception>? Failed;
 
+    /// <summary>Всего получено кадров (для диагностики).</summary>
+    public long TotalFrames;
+    /// <summary>Пик сигнала после усиления за последнюю секунду, 0..1.</summary>
+    public float RecentPeak => Environment.TickCount64 - _peakStamp < 1500 ? _peak : 0;
+    private volatile float _peak;
+    private long _peakStamp;
+
     public int ProcessId => _pid;
     public bool IsRunning => _thread is { IsAlive: true };
 
@@ -105,6 +112,8 @@ public sealed class ProcessLoopbackCapture : IDisposable
                     else
                         ConvertFloatTo16(data, (int)frames * Channels, buf, Gain);
                     Check(capture.ReleaseBuffer(frames), "ReleaseBuffer");
+                    Interlocked.Add(ref TotalFrames, frames);
+                    UpdatePeak(buf, bytes);
                     if (bytes > 0) DataAvailable?.Invoke(buf, bytes);
                 }
             }
@@ -119,6 +128,19 @@ public sealed class ProcessLoopbackCapture : IDisposable
             if (capture != null) Marshal.ReleaseComObject(capture);
             if (client != null) Marshal.ReleaseComObject(client);
         }
+    }
+
+    private void UpdatePeak(byte[] buf, int bytes)
+    {
+        int max = 0;
+        for (int i = 0; i + 1 < bytes; i += 8) // каждый второй кадр — достаточно для индикатора
+        {
+            int v = Math.Abs((int)BitConverter.ToInt16(buf, i));
+            if (v > max) max = v;
+        }
+        float p = max / 32768f;
+        long now = Environment.TickCount64;
+        if (p >= _peak || now - _peakStamp > 1000) { _peak = p; _peakStamp = now; }
     }
 
     private static unsafe void ConvertFloatTo16(IntPtr src, int samples, byte[] dst, float gain)

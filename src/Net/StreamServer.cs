@@ -28,6 +28,9 @@ public sealed class StreamServer : IDisposable
     /// <summary>Слушатель отключился (ключ станции).</summary>
     public event Action<string>? ListenerDisconnected;
 
+    /// <summary>Отдаёт JSON для http://127.0.0.1:PORT/status (диагностика).</summary>
+    public Func<Task<string>>? StatusProvider { get; set; }
+
     public StreamServer(int port) => _port = port;
 
     public void Start()
@@ -87,6 +90,17 @@ public sealed class StreamServer : IDisposable
             (method, path) = await ReadRequest(stream, ct);
         }
         catch { tcp.Dispose(); return; }
+
+        if (path.StartsWith("/status", StringComparison.OrdinalIgnoreCase) && StatusProvider != null)
+        {
+            string json;
+            try { json = await StatusProvider(); } catch (Exception ex) { json = $"{{\"error\":\"{ex.Message.Replace("\"", "'")}\"}}"; }
+            var body = Encoding.UTF8.GetBytes(json);
+            var head = $"HTTP/1.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+            try { await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct); await stream.WriteAsync(body, ct); } catch { }
+            tcp.Dispose();
+            return;
+        }
 
         if (!path.StartsWith("/station/", StringComparison.OrdinalIgnoreCase))
         {

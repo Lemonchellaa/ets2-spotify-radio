@@ -304,6 +304,10 @@ public sealed class SpotifyApi
     public Task ResumeAsync(string? deviceId, CancellationToken ct = default) =>
         SendAsync(HttpMethod.Put, "/me/player/play" + Dev(deviceId), ct: ct);
 
+    /// <summary>Перевести воспроизведение на устройство (PUT /me/player).</summary>
+    public Task TransferAsync(string deviceId, bool play, CancellationToken ct = default) =>
+        SendAsync(HttpMethod.Put, "/me/player", new { device_ids = new[] { deviceId }, play }, ct);
+
     public Task PauseAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Put, "/me/player/pause", ct: ct);
     public Task NextAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Post, "/me/player/next", ct: ct);
     public Task PreviousAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Post, "/me/player/previous", ct: ct);
