@@ -26,6 +26,8 @@ struct Client {
 pub struct StreamServer {
     pub port: u16,
     clients: Mutex<HashMap<u64, Client>>,
+    /// Запись эфира (/monitor): получает тот же MP3, но не считается слушателем и не вытесняет игру.
+    monitors: Mutex<HashMap<u64, mpsc::Sender<Chunk>>>,
     next_id: AtomicU64,
     backlog: Mutex<(VecDeque<Chunk>, usize)>,
     last_disconnect: AtomicI64,
@@ -39,6 +41,7 @@ impl StreamServer {
         Arc::new(Self {
             port,
             clients: Mutex::new(HashMap::new()),
+            monitors: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             backlog: Mutex::new((VecDeque::new(), 0)),
             last_disconnect: AtomicI64::new(-100_000),
@@ -87,12 +90,43 @@ impl StreamServer {
                 c.close.notify_one(); // слушатель завис — отключаем, игра переподключится
             }
         }
+        // Запись не должна тормозить эфир: отстающая запись просто отключается.
+        self.monitors.lock().unwrap().retain(|_, tx| tx.try_send(chunk.clone()).is_ok());
     }
 
     pub fn clear_backlog(&self) {
         let mut b = self.backlog.lock().unwrap();
         b.0.clear();
         b.1 = 0;
+    }
+
+    /// Отдать эфир для записи (curl http://127.0.0.1:PORT/monitor -o air.mp3). В отличие от
+    /// /station/… не переключает станцию, не вытесняет игру и не держит эфир включённым.
+    async fn monitor(&self, tcp: TcpStream) {
+        let headers = "HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nCache-Control: no-cache, no-store\r\nConnection: close\r\n\r\n";
+        let (mut rd, mut wr) = tcp.into_split();
+        if wr.write_all(headers.as_bytes()).await.is_err() {
+            return;
+        }
+        let (tx, mut rx) = mpsc::channel::<Chunk>(400);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.monitors.lock().unwrap().insert(id, tx);
+        logf!("monitor: recording started");
+        tokio::select! {
+            _ = async {
+                while let Some(c) = rx.recv().await {
+                    if wr.write_all(&c).await.is_err() { break; }
+                }
+            } => {}
+            _ = async {
+                let mut b = [0u8; 256];
+                loop {
+                    match rd.read(&mut b).await { Ok(0) | Err(_) => break, _ => {} }
+                }
+            } => {}
+        }
+        self.monitors.lock().unwrap().remove(&id);
+        logf!("monitor: recording stopped");
     }
 
     async fn handle(self: Arc<Self>, mut tcp: TcpStream) {
@@ -114,6 +148,11 @@ impl StreamServer {
             );
             let _ = tcp.write_all(head.as_bytes()).await;
             let _ = tcp.write_all(json.as_bytes()).await;
+            return;
+        }
+
+        if lower.starts_with("/monitor") {
+            self.monitor(tcp).await;
             return;
         }
 
