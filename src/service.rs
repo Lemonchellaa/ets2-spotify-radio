@@ -36,6 +36,8 @@ pub struct State {
     pub status: String,
     device_id: Option<String>,
     good_device: Option<String>,
+    /// «Любимые» запущены списком треков: контекста у плеера нет.
+    liked_list: bool,
 }
 
 /// Снимок состояния для окна.
@@ -68,6 +70,7 @@ pub struct Service {
     server_ok: AtomicBool,
     pub ui_visible: AtomicBool,
     idle_gen: AtomicU64,
+    switch_gen: AtomicU64,
     demo: AtomicBool,
     cabin_warned: AtomicBool,
     pub on_changed: Mutex<Option<Callback>>,
@@ -93,6 +96,7 @@ impl Service {
             server_ok: AtomicBool::new(false),
             ui_visible: AtomicBool::new(false),
             idle_gen: AtomicU64::new(0),
+            switch_gen: AtomicU64::new(0),
             demo: AtomicBool::new(false),
             cabin_warned: AtomicBool::new(false),
             on_changed: Mutex::new(None),
@@ -369,7 +373,8 @@ impl Service {
         self.idle_gen.fetch_add(1, Ordering::Relaxed);
         self.start_air();
         self.changed();
-        self.spawn(move |s| async move { s.switch_station(key).await });
+        let gen = self.switch_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        self.spawn(move |s| async move { s.switch_station(key, gen).await });
     }
 
     fn on_listener_disconnected(&self, key: String) {
@@ -397,9 +402,10 @@ impl Service {
         });
     }
 
-    async fn switch_station(&self, key: String) -> anyhow::Result<()> {
+    async fn switch_station(&self, key: String, gen: u64) -> anyhow::Result<()> {
         let _ops = self.ops.lock().await;
-        if self.server.listener_count() == 0 {
+        // Пока ждали очереди, в кабине уже выбрали другую станцию — эту пропускаем.
+        if self.superseded(gen) || self.server.listener_count() == 0 {
             return Ok(());
         }
         let st = self.cfg.lock().unwrap().stations.iter().find(|s| s.key == key).cloned();
@@ -425,58 +431,50 @@ impl Service {
             self.set_status(format!("Spotify не видит устройство «{dn}». В Spotifast включи воспроизведение на этом компьютере."));
             return Ok(());
         }
-        let dev = candidates[0].clone();
-        self.state.lock().unwrap().device_id = Some(dev.id.clone());
-        let now = self.api.player().await?;
-        self.set_now(now.clone());
-        let same_device = now.as_ref().and_then(|n| n.device_name.as_deref()) == Some(dev.name.as_str());
-        logf!(
-            "switch {key}: target device «{}» active={}; player on «{}» playing={} ctx={}",
-            dev.name,
-            dev.is_active,
-            now.as_ref().and_then(|n| n.device_name.clone()).unwrap_or_default(),
-            now.as_ref().map(|n| n.is_playing).unwrap_or(false),
-            now.as_ref().and_then(|n| n.context_uri.clone()).unwrap_or_default()
-        );
-
-        let current_ctx = now.as_ref().and_then(|n| n.context_uri.as_deref());
-        if st.uri.is_empty() || same_context(current_ctx, &st.uri) {
-            // Нужный плейлист уже выбран (или «Live») — только убедиться, что играет на нашем устройстве.
-            if !same_device {
-                logf!("transfer to {}", dev.name);
-                self.api.transfer(&dev.id, true).await?;
-            } else if !now.as_ref().map(|n| n.is_playing).unwrap_or(false) {
-                self.api.resume(Some(&dev.id)).await?;
-            }
-        } else {
-            let shuffle = self.cfg.lock().unwrap().shuffle;
-            let _ = self.api.set_shuffle(shuffle, Some(&dev.id)).await;
-            logf!("play {} on {}", st.uri, dev.name);
-            self.api.play_context(&dev.id, &st.uri).await?;
-            self.server.clear_backlog();
+        let good = self.state.lock().unwrap().good_device.clone();
+        let mut dev = candidates[0].clone();
+        let cold = !dev.is_active;
+        self.start_station(&key, &st, &dev, gen).await?;
+        if self.superseded(gen) {
+            return Ok(());
         }
         self.set_status(format!("В эфире: {}", st.name));
 
-        // Spotify может «играть» на устройстве, которое не выводит звук (например, старая регистрация
-        // встроенного плеера Spotifast рядом с Soloist). Если в эфире тишина — пробуем следующее устройство.
-        for i in 0..candidates.len() {
-            if self.wait_for_sound(Duration::from_secs(6)).await {
-                self.state.lock().unwrap().good_device = Some(candidates[i].name.clone());
-                logf!("sound ok on «{}», peak={:.3}", candidates[i].name, self.peak());
+        // Тишина в эфире. Если это устройство уже звучало раньше, дело не в нём, а в том, что
+        // воспроизведение не стартовало, — запускаем станцию заново. Пересаживать музыку на другое
+        // устройство имеет смысл, только пока рабочее ещё не найдено: «Spotifast» рядом с Soloist
+        // принимает команды, но звука не выводит.
+        let mut restarted = false;
+        let mut next = 1;
+        let mut wait = Duration::from_secs(if cold { 10 } else { 6 });
+        loop {
+            if self.wait_for_sound(wait, gen).await {
+                self.state.lock().unwrap().good_device = Some(dev.name.clone());
+                logf!("sound ok on «{}», peak={:.3}", dev.name, self.peak());
                 break;
             }
-            if self.server.listener_count() == 0 {
-                break;
+            if self.superseded(gen) || self.server.listener_count() == 0 {
+                return Ok(());
             }
-            if i + 1 >= candidates.len() {
-                logf!("no sound on any device");
+            wait = Duration::from_secs(8);
+            let known_good = good.as_deref() == Some(dev.name.as_str());
+            if !restarted && (known_good || next >= candidates.len()) {
+                restarted = true;
+                logf!("silence on «{}» — starting the station again", dev.name);
+                self.start_station(&key, &st, &dev, gen).await?;
+                continue;
+            }
+            if known_good || next >= candidates.len() {
+                logf!("no sound on «{}»", dev.name);
                 self.set_status("Spotify играет, но звука от плеера нет. Проверь, что в Spotifast выбран воспроизводящий плеер.");
                 break;
             }
-            let next = &candidates[i + 1];
-            logf!("silence on «{}» — transfer to «{}»", candidates[i].name, next.name);
-            self.state.lock().unwrap().device_id = Some(next.id.clone());
-            self.api.transfer(&next.id, true).await?;
+            let to = candidates[next].clone();
+            next += 1;
+            logf!("silence on «{}» — transfer to «{}»", dev.name, to.name);
+            self.state.lock().unwrap().device_id = Some(to.id.clone());
+            self.api.transfer(&to.id, true).await?;
+            dev = to;
         }
 
         let now = self.api.player().await?;
@@ -485,13 +483,86 @@ impl Service {
         Ok(())
     }
 
+    /// Запустить станцию на устройстве и убедиться, что Spotify действительно переключился.
+    async fn start_station(&self, key: &str, st: &StationConfig, dev: &Device, gen: u64) -> anyhow::Result<()> {
+        self.state.lock().unwrap().device_id = Some(dev.id.clone());
+        let now = self.api.player().await?;
+        self.set_now(now.clone());
+        let same_device = now.as_ref().and_then(|n| n.device_name.as_deref()) == Some(dev.name.as_str());
+        let playing = now.as_ref().map(|n| n.is_playing).unwrap_or(false);
+        let current_ctx = now.as_ref().and_then(|n| n.context_uri.as_deref());
+        logf!(
+            "switch {key}: target device «{}» active={}; player on «{}» playing={playing} ctx={}",
+            dev.name,
+            dev.is_active,
+            now.as_ref().and_then(|n| n.device_name.clone()).unwrap_or_default(),
+            current_ctx.unwrap_or_default()
+        );
+        let liked_list = self.state.lock().unwrap().liked_list;
+        let selected = st.uri.is_empty()
+            || same_context(current_ctx, &st.uri)
+            || (liked_list && st.uri == COLLECTION && current_ctx.is_none());
+        if selected {
+            // Нужный плейлист уже выбран (или «Live») — только убедиться, что играет на нашем устройстве.
+            if !same_device {
+                logf!("transfer to {}", dev.name);
+                self.api.transfer(&dev.id, true).await?;
+            } else if !playing {
+                self.api.resume(Some(&dev.id)).await?;
+            }
+            return Ok(());
+        }
+
+        let shuffle = self.cfg.lock().unwrap().shuffle;
+        if let Err(e) = self.api.set_shuffle(shuffle, Some(&dev.id)).await {
+            logf!("shuffle: {e}");
+        }
+        logf!("play {} on {}", st.uri, dev.name);
+        self.api.play_context(&dev.id, &st.uri).await?;
+        self.state.lock().unwrap().liked_list = false;
+        self.server.clear_backlog();
+        if self.context_started(&st.uri, gen).await || self.superseded(gen) {
+            return Ok(());
+        }
+        // Spotify ответил «ок», но плеер остался на старом плейлисте (так бывает с «Любимыми треками»).
+        if st.uri == COLLECTION && self.api.play_liked_list(&dev.id).await? {
+            logf!("liked context did not start — playing liked tracks as a list");
+            self.state.lock().unwrap().liked_list = true;
+        } else {
+            logf!("{} did not start — sending play again", st.uri);
+            self.api.play_context(&dev.id, &st.uri).await?;
+        }
+        Ok(())
+    }
+
+    /// Дождаться, пока плеер покажет нужный контекст (до 3 с).
+    async fn context_started(&self, uri: &str, gen: u64) -> bool {
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if self.superseded(gen) {
+                return false;
+            }
+            if let Ok(now) = self.api.player().await {
+                if same_context(now.as_ref().and_then(|n| n.context_uri.as_deref()), uri) {
+                    self.set_now(now);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn superseded(&self, gen: u64) -> bool {
+        self.switch_gen.load(Ordering::Relaxed) != gen
+    }
+
     fn peak(&self) -> f32 {
         self.air.lock().unwrap().capture.as_ref().map(|c| c.recent_peak()).unwrap_or(0.0)
     }
 
-    async fn wait_for_sound(&self, timeout: Duration) -> bool {
+    async fn wait_for_sound(&self, timeout: Duration, gen: u64) -> bool {
         let start = Instant::now();
-        while start.elapsed() < timeout {
+        while start.elapsed() < timeout && !self.superseded(gen) {
             tokio::time::sleep(Duration::from_millis(300)).await;
             self.ensure_capture();
             if self.peak() > 0.0005 {
@@ -731,7 +802,9 @@ impl Service {
             }
         }
         let old = self.state.lock().unwrap().cabin.replace(st.clone());
-        let differs = old.as_ref().map(|o| (o.dsp_active, &o.camera, o.plugin_installed)) != Some((st.dsp_active, &st.camera, st.plugin_installed));
+        // Камера (салон ↔ снаружи) меняется постоянно — в журнал только смена состояния плагина.
+        let differs = old.as_ref().map(|o| (o.dsp_active, o.plugin_installed, o.music_integration_on))
+            != Some((st.dsp_active, st.plugin_installed, st.music_integration_on));
         if differs {
             logf!(
                 "cabin radio: plugin={} dsp={} ({}) camera={} musicIntegration={}",
@@ -962,10 +1035,12 @@ impl Service {
     }
 }
 
+const COLLECTION: &str = "spotify:collection";
+
 fn same_context(current: Option<&str>, wanted: &str) -> bool {
     match current {
         None => false,
-        Some(c) if wanted == "spotify:collection" => c.ends_with(":collection"),
+        Some(c) if wanted == COLLECTION => c.ends_with(":collection"),
         Some(c) => c == wanted,
     }
 }

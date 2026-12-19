@@ -240,7 +240,7 @@ impl SpotifyApi {
             if let Some(b) = &body {
                 req = req.json(b);
             } else if method == reqwest::Method::PUT || method == reqwest::Method::POST {
-                req = req.header("Content-Type", "application/json").body("");
+                req = empty_body(req);
             }
             let resp = req.send().await?;
             let status = resp.status();
@@ -376,19 +376,29 @@ impl SpotifyApi {
             if first.is_ok() {
                 return Ok(());
             }
-            // Запасной путь: собираем любимые треки списком.
-            let mut uris = self.liked_uris(200).await?;
-            if uris.is_empty() {
-                return first.map(|_| ());
+            // Запасной путь: любимые треки списком.
+            if self.play_liked_list(device_id).await? {
+                return Ok(());
             }
-            if self.cfg.lock().unwrap().shuffle {
-                shuffle(&mut uris);
-            }
-            self.send(reqwest::Method::PUT, &path, Some(json!({ "uris": uris }))).await?;
-            return Ok(());
+            return first.map(|_| ());
         }
         self.send(reqwest::Method::PUT, &path, Some(json!({ "context_uri": context_uri }))).await?;
         Ok(())
+    }
+
+    /// Включить любимые треки списком (без контекста коллекции). false — любимых нет.
+    pub async fn play_liked_list(&self, device_id: &str) -> anyhow::Result<bool> {
+        let mut uris = self.liked_uris(500).await?;
+        if uris.is_empty() {
+            return Ok(false);
+        }
+        if self.cfg.lock().unwrap().shuffle {
+            shuffle(&mut uris);
+        }
+        uris.truncate(300);
+        let path = format!("/me/player/play?device_id={}", percent_encode(device_id));
+        self.send(reqwest::Method::PUT, &path, Some(json!({ "uris": uris }))).await?;
+        Ok(true)
     }
 
     async fn liked_uris(&self, max: usize) -> anyhow::Result<Vec<String>> {
@@ -508,4 +518,32 @@ async fn respond(s: &mut tokio::net::TcpStream, code: u16, body: &str) {
     );
     let _ = s.write_all(head.as_bytes()).await;
     let _ = s.write_all(body.as_bytes()).await;
+}
+
+/// Пустое тело для PUT/POST без данных. Без явного `Content-Length: 0` фронтенд Spotify отвечает
+/// «411 Length Required» — так в 2.0.0 ломались пауза, следующий трек, «в любимые» и перемешивание.
+fn empty_body(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    req.header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::CONTENT_LENGTH, "0")
+        .body(Vec::<u8>::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Запрос без тела доходит до проверки токена (401), а не отбивается как 411.
+    #[tokio::test]
+    #[ignore = "ходит в сеть"]
+    async fn bodiless_put_is_not_411() {
+        let http = reqwest::Client::new();
+        for m in [reqwest::Method::PUT, reqwest::Method::POST] {
+            let req = http.request(m.clone(), format!("{API}/me/player/pause")).bearer_auth("invalid");
+            let status = empty_body(req).send().await.unwrap().status().as_u16();
+            assert_eq!(status, 401, "{m}");
+            // Так было в 2.0.0: тело "" без заголовка длины.
+            let old = http.request(m.clone(), format!("{API}/me/player/pause")).bearer_auth("invalid").body("");
+            assert_eq!(old.send().await.unwrap().status().as_u16(), 411, "{m} old");
+        }
+    }
 }
