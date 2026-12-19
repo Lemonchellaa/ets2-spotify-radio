@@ -75,12 +75,22 @@ pub struct SpotifyApi {
     cfg: Cfg,
     http: reqwest::Client,
     token: tokio::sync::Mutex<Token>,
+    /// Любимые треки (uri) и когда их загрузили — чтобы не ждать 10 страниц при каждом переключении.
+    liked_cache: Mutex<Option<(Instant, Vec<String>)>>,
+    /// Spotify отвечает «ок» на контекст коллекции, но не запускает его — сразу играем списком.
+    collection_broken: std::sync::atomic::AtomicBool,
 }
 
 impl SpotifyApi {
     pub fn new(cfg: Cfg) -> Self {
         let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().expect("http client");
-        Self { cfg, http, token: tokio::sync::Mutex::new(Token::default()) }
+        Self {
+            cfg,
+            http,
+            token: tokio::sync::Mutex::new(Token::default()),
+            liked_cache: Mutex::new(None),
+            collection_broken: Default::default(),
+        }
     }
 
     pub fn is_configured(&self) -> bool {
@@ -388,7 +398,7 @@ impl SpotifyApi {
 
     /// Включить любимые треки списком (без контекста коллекции). false — любимых нет.
     pub async fn play_liked_list(&self, device_id: &str) -> anyhow::Result<bool> {
-        let mut uris = self.liked_uris(500).await?;
+        let mut uris = self.liked_uris_cached().await?;
         if uris.is_empty() {
             return Ok(false);
         }
@@ -399,6 +409,25 @@ impl SpotifyApi {
         let path = format!("/me/player/play?device_id={}", percent_encode(device_id));
         self.send(reqwest::Method::PUT, &path, Some(json!({ "uris": uris }))).await?;
         Ok(true)
+    }
+
+    /// Любимые треки из кэша (обновляется раз в 30 минут).
+    pub async fn liked_uris_cached(&self) -> anyhow::Result<Vec<String>> {
+        if let Some((at, uris)) = self.liked_cache.lock().unwrap().as_ref() {
+            if at.elapsed() < Duration::from_secs(30 * 60) && !uris.is_empty() {
+                return Ok(uris.clone());
+            }
+        }
+        let uris = self.liked_uris(500).await?;
+        *self.liked_cache.lock().unwrap() = Some((Instant::now(), uris.clone()));
+        Ok(uris)
+    }
+
+    pub fn collection_broken(&self) -> bool {
+        self.collection_broken.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn mark_collection_broken(&self) {
+        self.collection_broken.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     async fn liked_uris(&self, max: usize) -> anyhow::Result<Vec<String>> {

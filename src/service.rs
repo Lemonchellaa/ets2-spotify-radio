@@ -375,6 +375,13 @@ impl Service {
         self.changed();
         let gen = self.switch_gen.fetch_add(1, Ordering::Relaxed) + 1;
         self.spawn(move |s| async move { s.switch_station(key, gen).await });
+        if self.api.is_signed_in() {
+            // Список любимых — заранее, чтобы переключение на них не ждало загрузки.
+            self.spawn(|s| async move {
+                let _ = s.api.liked_uris_cached().await; // не вышло — загрузится при переключении
+                Ok(())
+            });
+        }
     }
 
     fn on_listener_disconnected(&self, key: String) {
@@ -517,6 +524,13 @@ impl Service {
         if let Err(e) = self.api.set_shuffle(shuffle, Some(&dev.id)).await {
             logf!("shuffle: {e}");
         }
+        if st.uri == COLLECTION && self.api.collection_broken() && self.api.play_liked_list(&dev.id).await? {
+            // Коллекцию Spotify уже однажды не запустил — сразу списком, без 3 с ожидания.
+            logf!("play liked tracks as a list on {}", dev.name);
+            self.state.lock().unwrap().liked_list = true;
+            self.server.clear_backlog();
+            return Ok(());
+        }
         logf!("play {} on {}", st.uri, dev.name);
         self.api.play_context(&dev.id, &st.uri).await?;
         self.state.lock().unwrap().liked_list = false;
@@ -527,6 +541,7 @@ impl Service {
         // Spotify ответил «ок», но плеер остался на старом плейлисте (так бывает с «Любимыми треками»).
         if st.uri == COLLECTION && self.api.play_liked_list(&dev.id).await? {
             logf!("liked context did not start — playing liked tracks as a list");
+            self.api.mark_collection_broken();
             self.state.lock().unwrap().liked_list = true;
         } else {
             logf!("{} did not start — sending play again", st.uri);
