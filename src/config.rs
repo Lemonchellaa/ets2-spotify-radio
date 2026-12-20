@@ -51,6 +51,10 @@ pub struct AppConfig {
     pub host_voice: String,
     /// Раз в сколько минут ведущий вспоминает ближайший город, если въездов не было (0 — никогда).
     pub host_interval_min: u32,
+    /// Проверять обновления на GitHub и предлагать их в окне.
+    pub check_updates: bool,
+    /// Версия, которую пользователь попросил не предлагать.
+    pub skipped_update: String,
     /// Демо-режим: ничего не записывать на диск.
     #[serde(skip)]
     pub no_save: bool,
@@ -79,6 +83,8 @@ impl Default for AppConfig {
             host_enabled: true,
             host_voice: "ru-RU-SvetlanaNeural".into(),
             host_interval_min: 15,
+            check_updates: true,
+            skipped_update: String::new(),
             no_save: false,
         }
     }

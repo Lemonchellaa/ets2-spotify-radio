@@ -188,3 +188,14 @@ pub fn com_init_sta() {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
 }
+
+/// Дождаться завершения процесса (не дольше `max`). Нужен после обновления: прошлая версия ещё выходит.
+pub fn wait_process_exit(pid: u32, max: std::time::Duration) {
+    use windows::Win32::System::Threading::{WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(h, max.as_millis() as u32);
+            let _ = CloseHandle(h);
+        }
+    }
+}

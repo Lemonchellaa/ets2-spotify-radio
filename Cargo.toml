@@ -1,6 +1,6 @@
 [package]
 name = "ets2-spotify-radio"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "Spotify as an in-cab radio station for Euro Truck Simulator 2 / American Truck Simulator"
 license = "MIT"

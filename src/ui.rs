@@ -40,6 +40,7 @@ const ICO_BROADCAST: &str = "\u{E789}";
 const ICO_LIST: &str = "\u{E8FD}";
 const ICO_LIVE: &str = "\u{E93E}";
 const ICO_SPEAKERS: &str = "\u{E7F5}";
+const ICO_UPDATE: &str = "\u{E896}";
 
 fn body() -> FontId {
     FontId::new(13.0, FontFamily::Proportional)
@@ -301,6 +302,7 @@ impl eframe::App for App {
         if self.show_help {
             self.help_window(ctx);
         }
+        self.update_window(ctx);
     }
 }
 
@@ -336,6 +338,13 @@ impl App {
         });
         let (cabin_chip, _, _) = cabin_texts(snap);
         chips.push(cabin_chip);
+        let update = match &crate::updater::STATE.lock().unwrap().phase {
+            crate::updater::Phase::Available(r) => Some(r.version.clone()),
+            _ => None,
+        };
+        if let Some(v) = &update {
+            chips.push((ICO_UPDATE, format!("Обновление {v}"), AMBER_DIM, AMBER));
+        }
 
         let mut x = o.x + 18.0;
         for (glyph, text, fill, ink) in chips {
@@ -343,8 +352,18 @@ impl App {
             let rect = Rect::from_min_size(Pos2::new(x, o.y + 56.0), Vec2::new(tw + 40.0, 26.0));
             p.rect_filled(rect, CornerRadius::same(7), fill);
             p.text(Pos2::new(rect.min.x + 18.0, rect.center().y), Align2::CENTER_CENTER, glyph, icons(12.5), ink);
-            p.text(Pos2::new(rect.min.x + 28.0, rect.center().y), Align2::LEFT_CENTER, text, small(), ink);
+            p.text(Pos2::new(rect.min.x + 28.0, rect.center().y), Align2::LEFT_CENTER, &text, small(), ink);
             x = rect.max.x + 8.0;
+            if glyph == ICO_UPDATE {
+                // Плашка обновления кликабельна: снова открывает окно со списком изменений.
+                let resp = ui.interact(rect, egui::Id::new("update-chip"), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    crate::updater::STATE.lock().unwrap().dismissed = None;
+                }
+            }
         }
     }
 
@@ -627,6 +646,147 @@ impl App {
                 svc.sync_game_stations();
                 svc.set_status("Битрейт применится со следующего включения радио.");
             }
+        }
+    }
+
+    /// Уведомление об обновлении: что нового, загрузка, ошибки.
+    fn update_window(&mut self, ctx: &egui::Context) {
+        use crate::updater::{self, NoteKind, Phase};
+        let (phase, dismissed) = {
+            let st = updater::STATE.lock().unwrap();
+            (st.phase.clone(), st.dismissed.clone())
+        };
+        let (rel, key) = match &phase {
+            Phase::Available(r) => (Some(r.clone()), r.version.clone()),
+            Phase::Downloading { version, .. } | Phase::Restarting(version) => (None, version.clone()),
+            Phase::Failed(_) => (None, "failed".to_string()),
+            _ => return,
+        };
+        if dismissed.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let mut open = true;
+        let mut action: Option<&str> = None;
+        egui::Window::new("Доступно обновление")
+            .id(egui::Id::new("update-window"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(egui::Frame::window(&ctx.style()).fill(CARD).stroke(Stroke::new(1.0_f32, BORDER)).inner_margin(18))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.style_mut().override_font_id = Some(body());
+                match &phase {
+                    Phase::Available(r) => {
+                        ui.label(egui::RichText::new(&r.title).font(bold(16.0)).color(TEXT));
+                        ui.label(egui::RichText::new(format!("Сейчас установлена {}, новая — {}.", updater::current_version(), r.version)).color(MUTED));
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                            for (kind, text) in updater::notes_lines(&r.notes) {
+                                match kind {
+                                    NoteKind::Heading => {
+                                        ui.add_space(4.0);
+                                        ui.label(egui::RichText::new(text).font(bold(14.0)).color(GREEN));
+                                    }
+                                    NoteKind::Bullet => {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(egui::RichText::new("•").color(GREEN));
+                                            ui.label(egui::RichText::new(text).color(TEXT));
+                                        });
+                                    }
+                                    NoteKind::Text => {
+                                        ui.label(egui::RichText::new(text).color(TEXT));
+                                    }
+                                }
+                                ui.add_space(3.0);
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui.label(
+                            egui::RichText::new("Программа перезапустится за пару секунд. Если радио в игре включено, после обновления выбери станцию заново.")
+                                .font(small())
+                                .color(MUTED),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            let (r1, _) = ui.allocate_exact_size(Vec2::new(170.0, 32.0), Sense::hover());
+                            if flat_button(ui, r1, None, "Обновить сейчас", true, true) {
+                                action = Some("install");
+                            }
+                            let (r2, _) = ui.allocate_exact_size(Vec2::new(90.0, 32.0), Sense::hover());
+                            if flat_button(ui, r2, None, "Позже", false, true) {
+                                action = Some("later");
+                            }
+                            let (r3, _) = ui.allocate_exact_size(Vec2::new(170.0, 32.0), Sense::hover());
+                            if flat_button(ui, r3, None, "Пропустить версию", false, true) {
+                                action = Some("skip");
+                            }
+                            let (r4, _) = ui.allocate_exact_size(Vec2::new(100.0, 32.0), Sense::hover());
+                            if flat_button(ui, r4, None, "На GitHub", false, !r.page.is_empty()) {
+                                action = Some("page");
+                            }
+                        });
+                    }
+                    Phase::Downloading { version, got, total } => {
+                        ui.label(egui::RichText::new(format!("Скачиваю версию {version}…")).color(TEXT));
+                        ui.add_space(8.0);
+                        let frac = if *total > 0 { *got as f32 / *total as f32 } else { 0.0 };
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .text(format!("{:.1} из {:.1} МБ", *got as f64 / 1048576.0, *total as f64 / 1048576.0))
+                                .fill(GREEN_DIM),
+                        );
+                    }
+                    Phase::Restarting(version) => {
+                        ui.label(egui::RichText::new(format!("Версия {version} установлена, перезапускаюсь…")).color(TEXT));
+                    }
+                    Phase::Failed(msg) => {
+                        ui.label(egui::RichText::new(msg).color(RED));
+                        ui.add_space(8.0);
+                        let (r1, _) = ui.allocate_exact_size(Vec2::new(90.0, 32.0), Sense::hover());
+                        if flat_button(ui, r1, None, "Закрыть", false, true) {
+                            action = Some("later");
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        if !open {
+            action = action.or(Some("later"));
+        }
+        match action {
+            Some("install") => {
+                if let Some(r) = rel {
+                    updater::install(&self.svc, r);
+                }
+            }
+            Some("skip") => {
+                if let Some(r) = rel {
+                    let mut cfg = self.svc.cfg.lock().unwrap();
+                    cfg.skipped_update = r.version.clone();
+                    cfg.save();
+                    drop(cfg);
+                    let mut st = updater::STATE.lock().unwrap();
+                    st.phase = Phase::Idle;
+                    st.dismissed = None;
+                    self.svc.set_status(format!("Версия {} пропущена. Проверить снова — в меню значка в трее.", r.version));
+                }
+            }
+            Some("page") => {
+                if let Some(r) = rel {
+                    crate::platform::open_url(&r.page);
+                }
+            }
+            Some(_) => {
+                let mut st = updater::STATE.lock().unwrap();
+                if matches!(st.phase, Phase::Failed(_)) {
+                    st.phase = Phase::Idle;
+                } else {
+                    st.dismissed = Some(key);
+                }
+            }
+            None => {}
         }
     }
 

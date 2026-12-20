@@ -136,13 +136,13 @@ impl Service {
         self.me.upgrade().expect("service alive")
     }
 
-    fn changed(&self) {
+    pub fn changed(&self) {
         if let Some(f) = self.on_changed.lock().unwrap().as_ref() {
             f();
         }
     }
 
-    fn notify(&self, msg: String) {
+    pub fn notify(&self, msg: String) {
         if let Some(f) = self.on_notify.lock().unwrap().as_ref() {
             f(msg);
         }
@@ -311,6 +311,7 @@ impl Service {
 
         self.install_telemetry_plugin();
         crate::host::start(&self.arc());
+        crate::updater::start(&self.arc());
     }
 
     /// Выход из программы: вернуть громкость плеера.

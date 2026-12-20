@@ -16,6 +16,7 @@ mod telemetry;
 mod cities;
 mod host;
 mod tts;
+mod updater;
 mod tray;
 mod ui;
 
@@ -51,11 +52,21 @@ fn main() {
                 args.get(1).cloned().unwrap_or_else(|| "Coming Undone".into()),
                 args.get(2).cloned().unwrap_or_else(|| "Korn".into()),
             );
+            if std::env::var("ETS2RADIO_DEMO_UPDATE").is_ok() {
+                // Скриншот окна обновления: показываем пример релиза.
+                updater::STATE.lock().unwrap().phase = updater::Phase::Available(updater::demo_release());
+            }
             let _ = ui::run(svc, false);
             std::mem::forget(rt);
             return;
         }
         _ => {}
+    }
+
+    // После обновления новая версия ждёт, пока прошлая закроется и отпустит «одну копию».
+    if let Some(pid) = args.iter().position(|a| a == "--updated").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) {
+        platform::wait_process_exit(pid, std::time::Duration::from_secs(15));
+        log::write(format!("=== updated to {}", updater::current_version()));
     }
 
     if !service::test_mode() { unsafe {
@@ -88,6 +99,9 @@ fn main() {
     let svc = service::Service::new(cfg, rt.handle().clone());
     *svc.on_notify.lock().unwrap() = Some(Box::new(tray::balloon));
     svc.start();
+    if args.iter().any(|a| a == "--updated") {
+        svc.set_status(format!("Программа обновлена до версии {}. Если радио в игре молчит — выбери станцию заново.", updater::current_version()));
+    }
 
     let s2 = svc.clone();
     tray::start(svc.clone(), Box::new(move || ui::show_window(&s2)));

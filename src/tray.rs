@@ -26,6 +26,7 @@ const CMD_OPEN: usize = 1;
 const CMD_PLAYPAUSE: usize = 2;
 const CMD_NEXT: usize = 3;
 const CMD_LIKE: usize = 4;
+const CMD_UPDATE: usize = 5;
 const CMD_EXIT: usize = 9;
 
 static HWND_TRAY: AtomicIsize = AtomicIsize::new(0);
@@ -59,6 +60,16 @@ pub fn balloon(text: String) {
     if let Some(c) = CTX.get() {
         c.balloons.lock().unwrap().push_back(text);
         post(WM_BALLOON, 0);
+    }
+}
+
+/// Убрать значок перед выходом (из любого потока), чтобы в трее не остался «призрак».
+pub fn remove_icon() {
+    let h = HWND_TRAY.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid(HWND(h as _)));
+        }
     }
 }
 
@@ -147,6 +158,11 @@ unsafe fn show_menu(hwnd: HWND, ctx: &Ctx) {
     item(CMD_NEXT, "Следующий трек");
     item(CMD_LIKE, "В любимые");
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let update_label = match &crate::updater::STATE.lock().unwrap().phase {
+        crate::updater::Phase::Available(r) => format!("Обновить до {}…", r.version),
+        _ => "Проверить обновления".to_string(),
+    };
+    item(CMD_UPDATE, &update_label);
     item(CMD_EXIT, "Выход");
     let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
     let mut pt = POINT::default();
@@ -160,6 +176,16 @@ unsafe fn show_menu(hwnd: HWND, ctx: &Ctx) {
         CMD_PLAYPAUSE => ctx.svc.play_pause(),
         CMD_NEXT => ctx.svc.next(),
         CMD_LIKE => ctx.svc.like(),
+        CMD_UPDATE => {
+            // Окно покажет изменения и кнопку «Обновить»; если версии ещё нет — сначала проверим.
+            let available = matches!(crate::updater::STATE.lock().unwrap().phase, crate::updater::Phase::Available(_));
+            crate::updater::STATE.lock().unwrap().dismissed = None;
+            if !available {
+                let s = ctx.svc.clone();
+                ctx.svc.rt.spawn(async move { crate::updater::check(&s, true).await });
+            }
+            (ctx.show)();
+        }
         CMD_EXIT => exit_app(hwnd, ctx),
         _ => {}
     }
@@ -177,7 +203,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TRAY => {
             match (lp.0 & 0xFFFF) as u32 {
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK => (ctx.show)(),
+                // NIN_BALLOONUSERCLICK: щелчок по уведомлению (например, об обновлении) открывает окно.
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK | 0x0405 => (ctx.show)(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd, ctx),
                 _ => {}
             }
