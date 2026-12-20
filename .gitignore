@@ -7,3 +7,4 @@ selftest.txt
 /target/
 /rs/
 logs/
+/plugin/target/

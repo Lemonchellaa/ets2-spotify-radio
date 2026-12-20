@@ -12,6 +12,10 @@ mod selftest;
 mod server;
 mod service;
 mod spotify;
+mod telemetry;
+mod cities;
+mod host;
+mod tts;
 mod tray;
 mod ui;
 

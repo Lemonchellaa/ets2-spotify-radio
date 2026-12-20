@@ -388,3 +388,30 @@ pub fn play_tone(seconds: u32) -> anyhow::Result<()> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod capture_probe {
+    /// Записать звук процесса в файл (диагностика): CAP_PID, CAP_SECS, CAP_OUT (PCM 44.1 кГц, s16, стерео).
+    #[test]
+    #[ignore = "диагностика, нужен запущенный процесс"]
+    fn record_process() {
+        use std::io::Write;
+        let pid: u32 = std::env::var("CAP_PID").unwrap().parse().unwrap();
+        let secs: u64 = std::env::var("CAP_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+        let out = std::env::var("CAP_OUT").unwrap();
+        let file = std::sync::Arc::new(std::sync::Mutex::new(std::fs::File::create(&out).unwrap()));
+        let f2 = file.clone();
+        let cap = super::LoopbackCapture::start(
+            pid,
+            1.0,
+            Box::new(move |d: &[i16]| {
+                let b: Vec<u8> = d.iter().flat_map(|s| s.to_le_bytes()).collect();
+                let _ = f2.lock().unwrap().write_all(&b);
+            }),
+            Box::new(|e| eprintln!("capture failed: {e}")),
+        );
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        println!("frames={}", cap.total_frames());
+        drop(cap);
+    }
+}

@@ -34,6 +34,8 @@ pub struct StreamServer {
     pub on_connected: Mutex<Option<KeyFn>>,
     pub on_disconnected: Mutex<Option<KeyFn>>,
     pub status: Mutex<Option<Arc<StatusFn>>>,
+    /// /host/test — проверить голос ИИ-ведущего.
+    pub host_test: Mutex<Option<Box<dyn Fn() -> String + Send + Sync>>>,
 }
 
 impl StreamServer {
@@ -48,6 +50,7 @@ impl StreamServer {
             on_connected: Mutex::new(None),
             on_disconnected: Mutex::new(None),
             status: Mutex::new(None),
+            host_test: Mutex::new(None),
         })
     }
 
@@ -148,6 +151,17 @@ impl StreamServer {
             );
             let _ = tcp.write_all(head.as_bytes()).await;
             let _ = tcp.write_all(json.as_bytes()).await;
+            return;
+        }
+
+        if lower.starts_with("/host/test") {
+            let body = self.host_test.lock().unwrap().as_ref().map(|f| f()).unwrap_or_default() + "\n";
+            let head = format!(
+                "HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = tcp.write_all(head.as_bytes()).await;
+            let _ = tcp.write_all(body.as_bytes()).await;
             return;
         }
 

@@ -559,6 +559,26 @@ impl App {
         });
         p.text(o + Vec2::new(156.0, 160.0), Align2::LEFT_CENTER, "кбит/с", body(), MUTED);
 
+        // ИИ-ведущий
+        let hr = Rect::from_min_size(o + Vec2::new(232.0, 148.0), Vec2::new(270.0, 24.0));
+        toggle(ui, hr, &mut cfg.host_enabled, "ИИ-ведущий в Spotify Live", egui::Id::new("host"));
+        if cfg.host_enabled {
+            p.text(o + Vec2::new(510.0, 160.0), Align2::LEFT_CENTER, "Голос:", body(), MUTED);
+            let voice_name = crate::tts::VOICES.iter().find(|v| v.0 == cfg.host_voice).map(|v| v.1).unwrap_or("—");
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(o + Vec2::new(560.0, 148.0), Vec2::new(120.0, 24.0))), |ui| {
+                ui.style_mut().visuals.widgets.inactive.weak_bg_fill = CARD_HOVER;
+                egui::ComboBox::from_id_salt("host_voice").width(110.0).selected_text(voice_name).show_ui(ui, |ui| {
+                    for (id, name) in crate::tts::VOICES {
+                        ui.selectable_value(&mut cfg.host_voice, id.to_string(), *name);
+                    }
+                });
+            });
+            let tr = Rect::from_min_size(o + Vec2::new(690.0, 146.0), Vec2::new(94.0, 28.0));
+            if flat_button(ui, tr, None, "Проверить", false, true) {
+                svc.set_status(crate::host::request_test(&svc));
+            }
+        }
+
         // Cabin Radio
         p.hline((o.x + 16.0)..=(o.x + 784.0), o.y + 176.5, Stroke::new(1.0_f32, BORDER));
         let (_, cabin_text, cabin_ink) = cabin_texts(snap);
@@ -580,7 +600,9 @@ impl App {
             || cfg.pause_on_game_exit != before.pause_on_game_exit
             || cfg.shuffle != before.shuffle
             || cfg.hotkeys != before.hotkeys
-            || cfg.bitrate != before.bitrate;
+            || cfg.bitrate != before.bitrate
+            || cfg.host_enabled != before.host_enabled
+            || cfg.host_voice != before.host_voice;
         if changed {
             {
                 let mut c = svc.cfg.lock().unwrap();
@@ -592,6 +614,8 @@ impl App {
                 c.shuffle = cfg.shuffle;
                 c.hotkeys = cfg.hotkeys;
                 c.bitrate = cfg.bitrate;
+                c.host_enabled = cfg.host_enabled;
+                c.host_voice = cfg.host_voice.clone();
                 c.save();
             }
             if let Err(e) = crate::platform::set_autostart(cfg.start_with_windows) {

@@ -1,0 +1,23 @@
+# Плагин телеметрии SCS для ETS2/ATS. Собирается build.rs основной программы и зашивается в её exe;
+# программа сама кладёт его в bin\win_x64\plugins игры.
+[package]
+name = "ets2radio-telemetry"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "ets2radio_telemetry"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[workspace]

@@ -115,6 +115,11 @@ impl Service {
             }
         }));
         let w = Arc::downgrade(&svc);
+        *svc.server.host_test.lock().unwrap() = Some(Box::new(move || match w.upgrade() {
+            Some(s) => crate::host::request_test(&s),
+            None => String::new(),
+        }));
+        let w = Arc::downgrade(&svc);
         *svc.server.status.lock().unwrap() = Some(Arc::new(Box::new(move || {
             let w = w.clone();
             Box::pin(async move {
@@ -303,6 +308,9 @@ impl Service {
         if game && self.cfg.lock().unwrap().launch_spotifast_with_game {
             self.launch_player();
         }
+
+        self.install_telemetry_plugin();
+        crate::host::start(&self.arc());
     }
 
     /// Выход из программы: вернуть громкость плеера.
@@ -642,6 +650,32 @@ impl Service {
 
     // ───────────────────────── эфир ─────────────────────────
 
+    /// Эфир, в который может говорить ведущий: он включён, в кабине играет Spotify Live и её слушают.
+    pub fn host_air(&self) -> Option<Arc<Broadcaster>> {
+        if !self.cfg.lock().unwrap().host_enabled {
+            return None;
+        }
+        if self.state.lock().unwrap().active_station.as_deref() != Some("live") || self.server.listener_count() == 0 {
+            return None;
+        }
+        self.air.lock().unwrap().broadcaster.clone()
+    }
+
+    /// Поставить плагин телеметрии в установленные игры (нужен ведущему, чтобы знать город).
+    pub fn install_telemetry_plugin(&self) {
+        if test_mode() {
+            return;
+        }
+        for dir in crate::telemetry::plugin_dirs() {
+            match crate::telemetry::install(&dir) {
+                Ok(crate::telemetry::Install::UpToDate) => {}
+                Ok(r) => logf!("telemetry plugin {r:?}: {}", dir.display()),
+                Err(e) => logf!("telemetry plugin: {}: {e}", dir.display()),
+            }
+        }
+    }
+
+
     fn start_air(&self) {
         {
             let mut air = self.air.lock().unwrap();
@@ -687,8 +721,13 @@ impl Service {
 
     /// Все процессы плеера, включая помощники Spotifast (soloist.exe), которые могут выводить звук сами.
     fn player_pids(&self, procs: &[ProcInfo]) -> Vec<u32> {
-        let mut pids: Vec<u32> = self.find_players(procs).iter().map(|p| p.pid).collect();
-        pids.extend(platform::processes_named(procs, "soloist").iter().map(|p| p.pid));
+        let players = self.find_players(procs);
+        let spotifast = players.iter().any(|p| p.name.to_lowercase().contains("spotifast"));
+        let mut pids: Vec<u32> = players.iter().map(|p| p.pid).collect();
+        // Помощники soloist — только у Spotifast: чужие процессы и их звук не трогаем.
+        if spotifast {
+            pids.extend(platform::processes_named(procs, "soloist").iter().map(|p| p.pid));
+        }
         pids.sort_unstable();
         pids.dedup();
         pids

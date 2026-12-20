@@ -45,6 +45,12 @@ pub struct AppConfig {
     pub stations: Vec<StationConfig>,
     /// Refresh-токен, зашифрованный DPAPI (CurrentUser), base64 — как в версии на C#.
     pub protected_refresh_token: String,
+    /// ИИ-ведущий в эфире Spotify Live: рассказывает о городах, в которые въезжаешь.
+    pub host_enabled: bool,
+    /// Нейроголос Microsoft для ведущего (ru-RU-SvetlanaNeural, ru-RU-DmitryNeural, …).
+    pub host_voice: String,
+    /// Раз в сколько минут ведущий вспоминает ближайший город, если въездов не было (0 — никогда).
+    pub host_interval_min: u32,
     /// Демо-режим: ничего не записывать на диск.
     #[serde(skip)]
     pub no_save: bool,
@@ -70,6 +76,9 @@ impl Default for AppConfig {
             device_name: "Spotifast".into(),
             stations: Vec::new(),
             protected_refresh_token: String::new(),
+            host_enabled: true,
+            host_voice: "ru-RU-SvetlanaNeural".into(),
+            host_interval_min: 15,
             no_save: false,
         }
     }
